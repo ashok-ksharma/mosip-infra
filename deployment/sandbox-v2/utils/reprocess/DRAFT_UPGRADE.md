@@ -1,15 +1,22 @@
 # Handling in-progress packets during draft upgrade
 
-This guide explains how to handle **packets that are in progress** when the draft changes are deployed, so that they complete with the new draft flow. It covers the steps to follow around the deployment, which packets to restart, and how to validate the result.
+## Overview
+This document helps to **restart or resume the packets that are in progress** when Registration Processor and ID Repo are upgraded to the draft version, so that every packet completes with the new draft flow.
+
+It explains:
+- why in-progress packets need handling (section 1);
+- which packets are restarted from securezone by the Reprocess Script (`reprocess.py`), and which are resumed by the Registration Reprocessor Stage (section 2);
+- the steps to follow before, during and after the deployment (section 4);
+- how to check and validate the result (sections 6 and 7).
 
 ## 1. Why in-progress packets need handling
-With the draft changes, the ID Repo draft is handled differently:
+The draft changes move the creation of the ID Repo draft to an earlier stage, and use new draft APIs and a new object store location for the draft files:
 
 | | Before the draft changes | After the draft changes |
 |---|---|---|
 | Stage that creates the draft | UIN Generator (after dedupe and manual adjudication) | **Create Draft**, right after Quality Classifier |
 | ID Repo draft APIs | `/identity/draft/...` (v1) | `/identity/draft/v2/...` |
-| Draft storage location | Old location | New location |
+| Draft files in the ID Repo object store (biometrics and documents) | `<UIN hash>/Biometrics/`<br>`<UIN hash>/Demographics/`<br>(same folder as the published identity) | **While a draft:** `_draft/<RID hash>/Biometrics/`<br>`_draft/<RID hash>/Demographics/`<br>(separate draft folder per registration)<br>**When published:** moved to `<UIN hash>/Biometrics/` and `<UIN hash>/Demographics/` |
 
 A packet that is in progress when the draft changes are deployed either has a draft in the old location, or has no draft while its next stage now expects one. If it simply continues from where it stopped, **it fails**.
 
@@ -18,12 +25,12 @@ To fix this, such packets are restarted from the securezone stage. They then pas
 ## 2. Rule for in-progress packets
 | Packet | Action | Done by |
 |---|---|---|
-| **After Quality Classifier and not yet published** to ID Repo (before Finalization completes) | **Restart from securezone**, so a new draft is created | `reprocess.py` |
-| At Packet Receiver, or **failed** before Create Draft | Restart from securezone (the Reprocessor does not pick these up) | `reprocess.py` |
-| **Up to Quality Classifier** (before Create Draft) | Resume from its current stage. It passes Create Draft normally. | Reprocessor |
-| **Already published** (Finalization completed, Credential Requestor, Message Sender, Printing) | Resume from its current stage. No draft is needed. | Reprocessor |
-| **PAUSED**: stopped by a pause rule for a set time | No action. In the default configuration, packets are paused after Packet Classifier, which is **before** Create Draft. When the pause ends, the workflow manager job applies the pause rule's resume action:<br>- `RESUME_PROCESSING`: the packet becomes RESUMABLE and the Reprocessor continues it from where it paused.<br>- `RESUME_FROM_BEGINNING`: the packet restarts from Packet Uploader.<br>- `STOP_PROCESSING`: the packet ends as REJECTED (default rule for a hotlisted operator).<br>In the first two cases the packet passes Create Draft and gets a new draft. | Workflow manager job, then Reprocessor |
-| **PAUSED_FOR_ADDITIONAL_INFO**: waiting for a correction packet | No action. In the default configuration, additional information is requested only at Quality Classifier, which is **before** Create Draft. When the correction packet is processed, the workflow manager marks the original packet RESUMABLE and the Reprocessor continues it from where it paused, so its next stage is Create Draft and it gets a new draft. If no correction packet arrives within the wait time set in the camel route (`PAUSE_FOR`, default 15 days), the workflow manager job marks the packet REJECTED. | Workflow manager, then Reprocessor |
+| **After Quality Classifier and not yet published** to ID Repo (before Finalization completes) | **Restart from securezone**, so a new draft is created | Reprocess Script (`reprocess.py`) |
+| At Packet Receiver, or **failed** before Create Draft | Restart from securezone (the Registration Reprocessor Stage does not pick these up) | Reprocess Script (`reprocess.py`) |
+| **Up to Quality Classifier** (before Create Draft) | Resume from its current stage. It passes Create Draft normally. | Registration Reprocessor Stage |
+| **Already published** (Finalization completed, Credential Requestor, Message Sender, Printing) | Resume from its current stage. No draft is needed. | Registration Reprocessor Stage |
+| **PAUSED**: stopped by a pause rule for a set time | No action. In the default configuration, packets are paused after Packet Classifier, which is **before** Create Draft. When the pause ends, the workflow manager job applies the pause rule's resume action:<br>- `RESUME_PROCESSING`: the packet becomes RESUMABLE and the Registration Reprocessor Stage continues it from where it paused.<br>- `RESUME_FROM_BEGINNING`: the packet restarts from Packet Uploader.<br>- `STOP_PROCESSING`: the packet ends as REJECTED (default rule for a hotlisted operator).<br>In the first two cases the packet passes Create Draft and gets a new draft. | Workflow manager job, then Registration Reprocessor Stage |
+| **PAUSED_FOR_ADDITIONAL_INFO**: waiting for a correction packet | No action. In the default configuration, additional information is requested only at Quality Classifier, which is **before** Create Draft. When the correction packet is processed, the workflow manager marks the original packet RESUMABLE and the Registration Reprocessor Stage continues it from where it paused, so its next stage is Create Draft and it gets a new draft. If no correction packet arrives within the wait time set in the camel route (`PAUSE_FOR`, default 15 days), the workflow manager job marks the packet REJECTED. | Workflow manager, then Registration Reprocessor Stage |
 | Finished (PROCESSED, FAILED, REJECTED) | None | — |
 
 ## 3. Role of each component during the change
