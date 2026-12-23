@@ -15,6 +15,7 @@ Example: stop group 4 (Demo Dedupe) and send a packet. It passes Quality Classif
 **Rules:**
 - Do not start a stopped group again before the upgrade. Its waiting packets would move on and the scenario would be lost.
 - Note the RID of each packet with its scenario number, to check it after the upgrade.
+- With mock ABIS, do not restart or redeploy it at any time, including during the upgrade. It keeps identities only in memory. If they are lost, UPDATE and LOST packets fail, and a packet that should go to manual adjudication finds no match and gets a new UIN.
 
 ### Stage groups
 This is the stage grouping in the **new** version. In the **old** version, group 7 also runs **UIN Generator**, and Create Draft does not exist. Use the old grouping while preparing the scenarios.
@@ -37,8 +38,8 @@ This is the stage grouping in the **new** version. In the **old** version, group
 | 1 | Published packet | Stop the ID Repo **credential request generator** service; send a NEW packet. It is published at Finalization, then stays at Credential Requestor with REPROCESS. Start the service again before the next scenario. Do not use this UIN for authentication tests. | No |
 | 2 | Waiting for manual adjudication | 1. Stop the mock MV service.<br>2. Send a packet whose biometrics match an existing identity. It waits in the MA queue.<br>3. Keep the mock MV service stopped until the upgrade.<br>4. During the upgrade (step 6), clear the MA queue, then start the mock MV service. | Yes |
 | 3 | PAUSED | 1. Set `mosip.regproc.camelbridge.pause-settings` in `registration-processor-default.properties` to:<br>`[{"ruleId":"PAUSE","matchExpression":"$.tags[?(@['AGE_GROUP'] == 'ADULT')]","pauseFor":604800,"defaultResumeAction":"RESUME_PROCESSING","fromAddress":"eventbus://packet-classifier-new-bus-out","ruleDescription":"Adult packet paused"}]`<br>This pauses every adult packet for 7 days (`pauseFor` is in seconds: 604800 = 7 days).<br>2. Restart the camel bridge.<br>3. Send a NEW adult packet. It pauses after Packet Classifier for 7 days (`status_code = 'PAUSED'`).<br>4. Set the property back to its original value and restart the camel bridge, so the next scenarios are not paused. | No |
-| 4 | PAUSED_FOR_ADDITIONAL_INFO | Send a packet that needs a correction at Quality Classifier. Do not send the correction yet. | No |
-| 5 | Old (v1) draft | Goal: the packet stops right after UIN Generator, which creates the v1 draft. Stopping group 7 doesn't work, because UIN Generator also runs in it. **Why PMS:** Biometric Extraction cannot run without PMS, so stopping PMS makes the packet wait there. PMS cannot be stopped at the start, because the packet also needs it to be sent to ABIS (step 2).<br>1. Stop **ABIS**.<br>2. Send a NEW packet of a **new person** (biometrics not registered before), so that ABIS finds no match. Its data share is created (uses PMS) and the ABIS requests wait in the queue.<br>3. Stop **PMS**.<br>4. Start ABIS. It answers with no match; the packet passes Bio Dedupe and UIN Generator (v1 draft created), then waits at Biometric Extraction with REPROCESS.<br>5. Start PMS again before the next scenario.<br>Keep steps 2–4 short: the data share URL expires. Check `registration_transaction`: UIN Generator SUCCESS, then Biometric Extraction REPROCESS. | Yes |
+| 4 | PAUSED_FOR_ADDITIONAL_INFO | Send a packet that needs a correction at Quality Classifier. Do not send the correction yet.<br>**Prepare the correction:** the DSL test rig can correct only a packet that it created in the same run. A correction sent in a later run fails at Packet Validator with `KER-PUT-003` (Packet decryption failed). Create the original packet with a tool that can still build its correction after the upgrade. If that is not possible, see [Scenario 4 without a saved correction](#scenario-4-without-a-saved-correction). | No |
+| 5 | Old (v1) draft | Goal: the packet stops right after UIN Generator, which creates the v1 draft. Stopping group 7 doesn't work, because UIN Generator also runs in it. **Why PMS:** Biometric Extraction cannot run without PMS, so stopping PMS makes the packet wait there. PMS cannot be stopped at the start, because the packet also needs it to be sent to ABIS (step 2).<br>1. Pause the `mosip-to-abis` queue (`pause()`, see scenario 6). Do not stop ABIS.<br>2. Send a NEW packet of a **new person** (biometrics not registered before), so that ABIS finds no match. Its data share is created (uses PMS) and the ABIS requests wait in the queue.<br>3. Stop **PMS**.<br>4. Resume the queue (`resume()`). ABIS answers with no match; the packet passes Bio Dedupe and UIN Generator (v1 draft created), then waits at Biometric Extraction with REPROCESS.<br>5. Start PMS again before the next scenario.<br>Keep steps 2–4 short: the data share URL expires. Check `registration_transaction`: UIN Generator SUCCESS, then Biometric Extraction REPROCESS. | Yes |
 | 6 | Waiting for ABIS (NEW, UPDATE, LOST) | **Why pause the queue:** the mock ABIS keeps its identities in memory. Restarting ABIS deletes them, and then the UPDATE and LOST packets fail. Pausing the `mosip-to-abis` queue holds the requests without restarting ABIS.<br>1. With ABIS running, send a NEW packet for the person to be used for UPDATE and for LOST. Wait until each one is PROCESSED (UIN issued) so that ABIS has their identities. If you use DSL, check that these NEW packets were processed.<br>2. Log in to the Artemis console, open the **Queues** tab and click `mosip-to-abis`. Under **Actions**, open **Operations**:<br>- `pause()`: pause the queue<br>- `resume()`: resume the queue<br>- `removeAllMessages()`: delete all messages in the queue<br>3. Run `pause()`. On the **Attributes** tab, check that **Paused** is `true`.<br>4. Send one NEW, one UPDATE (with biometrics) and one LOST packet, using the persons from step 1 for UPDATE and LOST. Their ABIS requests wait in the paused queue.<br>5. Run `removeAllMessages()` on `mosip-to-abis`, then `resume()`. Check that **Paused** is `false` and the message count is 0. The three packets stay stuck waiting for ABIS (Bio Dedupe in progress), and the next scenarios are not affected. | Yes |
 | 7 | Failed or normal packet before Create Draft | 1. Stop **group 5**.<br>2. Send two packets. Both wait after Packet Uploader.<br>3. Leave the first packet as it is (**normal**).<br>4. Mark the second packet as **failed** (keep `status_code` and `latest_trn_dtimes` unchanged):<br>`UPDATE regprc.registration SET reg_stage_name = 'PacketValidatorStage', latest_trn_status_code = 'FAILED' WHERE reg_id = '<RID>';` | Normal: No<br>Failed: Yes |
 | 8 | At Packet Receiver | Stop **group 2**; send a packet. It waits after Packet Receiver (`reg_stage_name = 'PacketReceiverStage'`). | Yes |
@@ -61,6 +62,21 @@ The dry run must list exactly the packets marked **Yes** above.
 | 6 | All three packets are restarted from securezone, pass Create Draft, are sent to ABIS again and end PROCESSED. |
 | 7 | Normal: Reprocessor resumes it; passes Create Draft; PROCESSED.<br>Failed: restarted from securezone by the script; passes Create Draft; PROCESSED (the packet itself is valid) |
 | 8 | Restarted from securezone; Packet Uploader re-checks it; PROCESSED |
+
+### Resume scenario 3
+The values in `workflowIds` are **RIDs** (`reg_id`), not workflow instance IDs. A workflow instance ID returns `RPR-WAA-003` (Workflow id not found).
+```
+POST /registrationprocessor/v1/workflowmanager/workflowaction
+{
+  "id": "mosip.registration.processor.workflow.action",
+  "version": "1.0",
+  "requesttime": "<UTC time>",
+  "request": { "workflowIds": ["<RID>"], "workflowAction": "RESUME_PROCESSING" }
+}
+```
+
+### Scenario 4 without a saved correction
+After the upgrade, run DSL scenario 286 with a new packet. This checks only that a correction works on the new version. It does **not** check a packet that was waiting for a correction during the upgrade, so record that case as not tested.
 
 ## Final checks
 - **Rerun:** run `./reprocess.py --db --loop` again. The query returns 0 rows and nothing is sent twice.

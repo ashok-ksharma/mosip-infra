@@ -38,6 +38,7 @@ To fix this, such packets are restarted from the securezone stage. They then pas
 |---|---|---|
 | Packet receiver / sync | Accepts new packets | **Stopped** |
 | Registration Processor stages | Process packets | Running, with the draft changes |
+| Camel bridge (`regproc-camel`) | Reads from Kafka (consumer group `camel-bridge`) and sends each packet to its next stage | Stopped while Kafka is cleared (steps 3–7), then running with the draft changes |
 | Kafka (Registration Processor topics) | Carries packets between stages | **Cleared** before deployment.<br><br>**Why:** if the topics still have messages, the stages pick them up as soon as the new version starts, and those packets continue from the middle of the flow (their old stage). At the same time, the script restarts the same packets from the beginning (securezone). The same RID is then processed twice in parallel, which can move the packet to a FAILED state. Messages from the old flow also skip Create Draft, so the packet would have no new draft.<br><br>After clearing, each packet is started from one place only: the script or the Reprocessor. |
 | Reprocessor | Resumes packets from their current stage | **Stopped**, started after the script |
 | Workflow manager (including `WorkflowActionJob`) | Completes packets (processed, failed, rejected), pauses them, and resumes PAUSED packets when the pause ends | **Running**, with the draft changes. Stopped only while Kafka is cleared (steps 3–7). |
@@ -74,11 +75,11 @@ Choose the approach from the value of `securezone.routing.enabled` in the deploy
 |---|---|---|
 | 1 | **Stop traffic**: block packet upload and sync, or scale down the packet receiver. | No new rows in `regprc.registration` |
 | 2 | **Stop the Reprocessor.** | Pod stopped |
-| 3 | **Stop all Registration Processor stages and the workflow manager** (both consume from Kafka). | No consumers on the regproc Kafka consumer groups |
+| 3 | **Stop all Registration Processor stages, the camel bridge (`regproc-camel`) and the workflow manager** (all consume from Kafka). If the camel bridge keeps running, it can move packets after the cut-over. | No consumers on the regproc Kafka consumer groups, including `camel-bridge` |
 | 4 | **Record `CUTOVER_TS`**: the date and time at which steps 1–3 were completed, i.e. when traffic and all stages were stopped, in the same time zone as `latest_trn_dtimes` (normally UTC), e.g. `2026-11-20 18:30:00`. The query restarts only packets last updated before this time. Keep the same value for all runs. | Value noted |
 | 5 | **Save the "before" counts**: the number of in-progress packets per stage and status, taken now that everything is stopped and before anything changes. Run the query in section 7 and keep the result. It is used to check the query (section 6) and to compare after the run (section 7). | Result saved |
-| 6 | **Clear the queues**:<br>a. Clear the Registration Processor Kafka topics (delete the messages, or reset the consumer group offsets to latest).<br>b. Clear the ABIS, MA and MV queues in ActiveMQ as described in [ABIS, MA and MV queues](#abis-ma-and-mv-queues). | Kafka lag = 0; ActiveMQ queues empty |
-| 7 | **Deploy the draft changes** (code and mosip-config) as described in the release notes. Start the stages and the workflow manager. Keep the Reprocessor stopped. | Pods healthy |
+| 6 | **Clear the queues**:<br>a. Clear the Registration Processor Kafka topics (delete the messages, or reset the consumer group offsets to latest, including the `camel-bridge` group).<br>b. Clear the ABIS, MA and MV queues in ActiveMQ as described in [ABIS, MA and MV queues](#abis-ma-and-mv-queues). | Kafka lag = 0; ActiveMQ queues empty |
+| 7 | **Deploy the draft changes** (code and mosip-config) as described in the release notes. Start the stages, the camel bridge and the workflow manager. Keep the Reprocessor stopped. | Pods healthy |
 | 8 | **Prepare the query** in `config.py`: replace `FROM_TS` and `CUTOVER_TS`, and apply any customisation from section 5. | — |
 | 9 | **Run the checks** in section 6, including the dry run. | Rows as expected |
 | 10 | **Run the script**: `./reprocess.py --db --loop` | Exit code 0 (or 2, see the reprocess script README) |
